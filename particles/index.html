@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Particle Colony Dish</title>
+<meta name="description" content="Thousands of particles follow a small table of likes and dislikes and organise themselves into cells, chasers and membranes.">
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@600&family=Karla:wght@400;700&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#0d1416;--panel:#152023;--line:#2a3b3f;--ink:#e2ecea;--dim:#93a8a7;--data:#8fd8c8;color-scheme:dark}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.5 Karla,system-ui,sans-serif;padding-block:max(16px,env(safe-area-inset-top)) max(24px,env(safe-area-inset-bottom));padding-inline:max(16px,env(safe-area-inset-left)) max(16px,env(safe-area-inset-right))}
+h1{font:600 28px/1.2 "Bricolage Grotesque",system-ui,sans-serif;margin:0 0 2px}
+header p{margin:0 0 14px;color:var(--dim);max-width:62ch}
+.bench{display:grid;grid-template-columns:minmax(0,1fr) 280px;gap:16px;align-items:start}
+@media (max-width:860px){.bench{grid-template-columns:minmax(0,1fr)}}
+canvas{display:block;width:100%;height:min(76vh,720px);background:#05090a;border:1px solid var(--line);border-radius:4px;touch-action:none;cursor:crosshair}
+@media (max-width:600px){canvas{height:60vh}}
+aside{display:flex;flex-direction:column;gap:12px;min-width:0}
+.row{display:flex;flex-wrap:wrap;gap:6px}
+button,select{font:inherit;color:var(--ink);background:var(--panel);border:1px solid var(--line);border-radius:4px;padding:6px 11px;cursor:pointer}
+button[aria-pressed="true"]{background:var(--ink);color:var(--bg)}
+:focus-visible{outline:2px solid var(--data);outline-offset:2px}
+label{display:flex;flex-direction:column;gap:4px;color:var(--dim)}
+label span{display:flex;justify-content:space-between}
+output{color:var(--data);font-variant-numeric:tabular-nums}
+input[type=range]{width:100%;accent-color:var(--data)}
+select{width:100%}
+table{border-collapse:separate;border-spacing:3px;width:100%;table-layout:fixed}
+th{height:24px}
+th i{display:inline-block;width:12px;height:12px;border-radius:50%}
+td button{width:100%;padding:5px 0;font-size:11px;font-variant-numeric:tabular-nums}
+.note{color:var(--dim);margin:0;font-size:13px}
+</style>
+</head>
+<body>
+<header><h1>Particle Colony Dish</h1><p>Each colour is pulled toward or pushed away from the others by one number. Change a number and watch what kind of creature appears.</p></header>
+<div class="bench">
+<canvas id="c" tabindex="0" aria-label="Particle simulation. Press and drag to push, pull or add particles. Space pauses, R makes new rules."></canvas>
+<aside>
+<div class="row" role="group" aria-label="Pointer tool"><button data-tool="pull" aria-pressed="true">Pull</button><button data-tool="push" aria-pressed="false">Push</button><button data-tool="swirl" aria-pressed="false">Swirl</button><button data-tool="add" aria-pressed="false">Add</button></div>
+<label for="preset">Rules<select id="preset"><option value="cells">Cells with membranes</option><option value="chase">Chasers</option><option value="symbiosis">Symbiosis</option><option value="random">Random</option></select></label>
+<div><table aria-label="Attraction table: the row colour reacts to the column colour"><tbody id="matrix"></tbody></table><p class="note">Row reacts to column. Click a square to raise it, right-click or Shift-click to lower it.</p></div>
+<label for="n"><span>Particles<output id="nOut"></output></span><input id="n" type="range" min="300" max="5000" step="100" value="2400"></label>
+<label for="rad"><span>Reach<output id="radOut"></output></span><input id="rad" type="range" min="20" max="90" value="48"></label>
+<label for="fric"><span>Friction<output id="fricOut"></output></span><input id="fric" type="range" min="2" max="30" value="12"></label>
+<div class="row"><button id="rand">New random rules</button><button id="scatter">Scatter</button><button id="pause" aria-pressed="false">Pause</button></div>
+<p class="note">Forces here are deliberately one-sided: red can chase green while green flees. That breaks Newton's third law, which is why the colony keeps moving.</p>
+</aside>
+</div>
+<script>
+const $=id=>document.getElementById(id)
+const cv=$('c'),cx=cv.getContext('2d')
+const RM=matchMedia('(prefers-reduced-motion: reduce)').matches
+const small=matchMedia('(max-width: 600px)').matches
+const COL=['#ef6a6a','#f2c14e','#7ccf6b','#5bc0de','#e6e2d3'],K=COL.length,MAX=5000
+const X=new Float32Array(MAX),Y=new Float32Array(MAX),VX=new Float32Array(MAX),VY=new Float32Array(MAX),T=new Uint8Array(MAX),next=new Int32Array(MAX)
+let head=new Int32Array(1),N=small?1200:2400,W=1,H=1,paused=RM,tool='pull',ptr=null
+const M=[]
+const PRESETS={
+cells:(i,j)=>i===j?.7:(j===(i+1)%K?.2:-.3),
+chase:(i,j)=>i===j?.5:j===(i+1)%K?.6:j===(i+K-1)%K?-.6:0,
+symbiosis:(i,j)=>i===j?-.2:(i>>1===j>>1?.8:-.4),
+random:()=>Math.round((Math.random()*2-1)*10)/10
+}
+function cellColor(v){const a=Math.min(Math.abs(v),1)*.75;return v>=0?`rgba(95,190,130,${a})`:`rgba(215,90,90,${a})`}
+function buildMatrix(){
+const tb=$('matrix');tb.textContent=''
+const hr=tb.insertRow();hr.appendChild(document.createElement('th'))
+for(let j=0;j<K;j++){const th=document.createElement('th');th.innerHTML=`<i style="background:${COL[j]}"></i>`;hr.appendChild(th)}
+for(let i=0;i<K;i++){
+const r=tb.insertRow(),th=document.createElement('th');th.innerHTML=`<i style="background:${COL[i]}"></i>`;r.appendChild(th)
+for(let j=0;j<K;j++){
+const b=document.createElement('button');b.id=`m${i}${j}`
+const show=()=>{const v=M[i][j];b.textContent=v.toFixed(1);b.style.background=cellColor(v);b.setAttribute('aria-label',`colour ${i+1} toward colour ${j+1}: ${v.toFixed(1)}`)}
+const bump=d=>{let v=Math.round((M[i][j]+d)*10)/10;if(v>1)v=-1;if(v<-1)v=1;M[i][j]=v;show()}
+b.onclick=e=>bump(e.shiftKey?-.2:.2)
+b.oncontextmenu=e=>{e.preventDefault();bump(-.2)}
+show();r.insertCell().appendChild(b)
+}
+}
+}
+function preset(name){for(let i=0;i<K;i++){M[i]=[];for(let j=0;j<K;j++)M[i][j]=PRESETS[name](i,j)}buildMatrix()}
+function spawn(i,x,y){X[i]=x;Y[i]=y;VX[i]=VY[i]=0;T[i]=Math.random()*K|0}
+function scatter(){for(let i=0;i<MAX;i++)spawn(i,Math.random()*W,Math.random()*H)}
+function resize(){
+const d=Math.min(devicePixelRatio,2),w=cv.clientWidth,h=cv.clientHeight
+const sx=w/W,sy=h/H
+if(W>1)for(let i=0;i<MAX;i++){X[i]*=sx;Y[i]*=sy}
+W=w;H=h;cv.width=w*d;cv.height=h*d;cx.setTransform(d,0,0,d,0,0)
+}
+function step(dt){
+const R=+$('rad').value,cols=Math.max(3,W/R|0),rows=Math.max(3,H/R|0),cw=W/cols,ch=H/rows
+if(head.length!==cols*rows)head=new Int32Array(cols*rows)
+head.fill(-1)
+for(let i=0;i<N;i++){const c=Math.min(cols-1,X[i]/cw|0)+Math.min(rows-1,Y[i]/ch|0)*cols;next[i]=head[c];head[c]=i}
+const damp=Math.exp(-$('fric').value*dt),F=R*14,R2=R*R,hw=W/2,hh=H/2
+for(let i=0;i<N;i++){
+const x=X[i],y=Y[i],row=M[T[i]],gx=Math.min(cols-1,x/cw|0),gy=Math.min(rows-1,y/ch|0)
+let ax=0,ay=0
+for(let oy=-1;oy<=1;oy++){
+const cy=(gy+oy+rows)%rows*cols
+for(let ox=-1;ox<=1;ox++){
+for(let j=head[cy+(gx+ox+cols)%cols];j>=0;j=next[j]){
+if(j===i)continue
+let dx=X[j]-x,dy=Y[j]-y
+if(dx>hw)dx-=W;else if(dx<-hw)dx+=W
+if(dy>hh)dy-=H;else if(dy<-hh)dy+=H
+const d2=dx*dx+dy*dy
+if(d2>=R2||d2===0)continue
+const d=Math.sqrt(d2),q=d/R
+const f=q<.3?q/.3-1:row[T[j]]*(1-Math.abs(2*q-1.3)/.7)
+ax+=dx/d*f;ay+=dy/d*f
+}}}
+let vx=(VX[i]+ax*F*dt)*damp,vy=(VY[i]+ay*F*dt)*damp
+if(ptr&&tool!=='add'){
+const dx=ptr.x-x,dy=ptr.y-y,d=Math.hypot(dx,dy)
+if(d<140&&d>1){const s=(1-d/140)*2600*dt/d
+if(tool==='pull'){vx+=dx*s;vy+=dy*s}else if(tool==='push'){vx-=dx*s*2;vy-=dy*s*2}else{vx+=-dy*s*1.6+dx*s*.4;vy+=dx*s*1.6+dy*s*.4}}
+}
+VX[i]=vx;VY[i]=vy
+}
+for(let i=0;i<N;i++){X[i]=((X[i]+VX[i]*dt)%W+W)%W;Y[i]=((Y[i]+VY[i]*dt)%H+H)%H;if(X[i]>=W)X[i]=0;if(Y[i]>=H)Y[i]=0}
+if(ptr&&tool==='add'){
+for(let k=0;k<12;k++){const i=(addAt++)%N;const c=T[i];spawn(i,(ptr.x+(Math.random()-.5)*30+W)%W,(ptr.y+(Math.random()-.5)*30+H)%H);T[i]=c}
+}
+}
+let addAt=0
+function draw(fade){
+cx.fillStyle=fade?'rgba(5,9,10,.45)':'#05090a';cx.fillRect(0,0,W,H)
+for(let k=0;k<K;k++){cx.fillStyle=COL[k];for(let i=0;i<N;i++)if(T[i]===k)cx.fillRect(X[i]-1.4,Y[i]-1.4,2.8,2.8)}
+if(ptr&&tool!=='add'){cx.strokeStyle='#e2ecea';cx.lineWidth=1;cx.beginPath();cx.arc(ptr.x,ptr.y,140,0,7);cx.stroke()}
+}
+function labels(){N=+$('n').value;$('nOut').textContent=N;$('radOut').textContent=$('rad').value+' px';$('fricOut').textContent=$('fric').value}
+for(const id of ['n','rad','fric'])$(id).oninput=()=>{labels();draw()}
+$('preset').onchange=e=>preset(e.target.value)
+$('rand').onclick=()=>{$('preset').value='random';preset('random')}
+$('scatter').onclick=()=>{scatter();draw()}
+$('pause').onclick=()=>{paused=!paused;$('pause').setAttribute('aria-pressed',paused)}
+$('pause').setAttribute('aria-pressed',paused)
+for(const b of document.querySelectorAll('[data-tool]'))b.onclick=()=>{tool=b.dataset.tool;document.querySelectorAll('[data-tool]').forEach(o=>o.setAttribute('aria-pressed',o===b))}
+const pos=e=>{const r=cv.getBoundingClientRect();return{x:e.clientX-r.left,y:e.clientY-r.top}}
+cv.onpointerdown=e=>{ptr=pos(e);cv.setPointerCapture(e.pointerId)}
+cv.onpointermove=e=>{if(ptr)ptr=pos(e)}
+cv.onpointerup=cv.onpointercancel=()=>ptr=null
+cv.onkeydown=e=>{if(e.key===' '){e.preventDefault();$('pause').click()}if(e.key.toLowerCase()==='r')$('rand').click()}
+addEventListener('resize',()=>{resize();draw()})
+$('n').value=N;labels();resize();preset('cells');scatter()
+for(let i=0;i<150;i++)step(.02)
+draw()
+function frame(){if(!paused||ptr){step(.02);draw(true)}requestAnimationFrame(frame)}
+requestAnimationFrame(frame)
+</script>
+</body>
+</html>
